@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +79,7 @@ type MessagesRequest struct {
 	ToolChoice    *ToolChoice     `json:"tool_choice,omitempty"`
 	Thinking      *ThinkingConfig `json:"thinking,omitempty"`
 	Metadata      *Metadata       `json:"metadata,omitempty"`
+	OutputConfig  *OutputConfig   `json:"output_config,omitempty"`
 }
 
 // MessageParam represents a message in the request
@@ -187,8 +189,12 @@ type ToolChoice struct {
 
 // ThinkingConfig controls extended thinking
 type ThinkingConfig struct {
-	Type         string `json:"type"` // "enabled" or "disabled"
+	Type         string `json:"type"` // "enabled", "disabled", "adaptive"
 	BudgetTokens int    `json:"budget_tokens,omitempty"`
+}
+
+type OutputConfig struct {
+	Effort string `json:"effort,omitempty"` // "max", "xhigh", "high"(default), "medium", "low"
 }
 
 // Metadata for the request
@@ -373,8 +379,27 @@ func FromMessagesRequest(r MessagesRequest) (*api.ChatRequest, error) {
 	}
 
 	var think *api.ThinkValue
-	if r.Thinking != nil && r.Thinking.Type == "enabled" {
-		think = &api.ThinkValue{Value: true}
+	if r.Thinking != nil {
+		switch r.Thinking.Type {
+		case "disabled":
+			think = &api.ThinkValue{Value: false}
+		case "adaptive", "enabled":
+			effort := "high" // default effort level for adaptive thinking
+
+			if r.OutputConfig != nil {
+				effort = r.OutputConfig.Effort
+
+				if effort == "xhigh" {
+					effort = "high" // map "xhigh" to "high" in the API, as "xhigh" is an Anthropic-specific value
+				} else if !slices.Contains([]string{"max", "high", "medium", "low"}, effort) {
+					return nil, fmt.Errorf("invalid effort value: '%s' (must be \"max\", \"xhigh\", \"high\", \"medium\", or \"low\")", effort)
+				}
+			}
+
+			think = &api.ThinkValue{Value: effort}
+		default:
+			return nil, fmt.Errorf("invalid thinking type: '%s' (must be \"enabled\", \"disabled\", or \"adaptive\")", r.Thinking.Type)
+		}
 	}
 
 	stream := r.Stream
